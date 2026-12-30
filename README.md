@@ -1,19 +1,8 @@
 # testledger
 
-**Your E2E suite is slow because nobody owns the inventory. Own it.**
+One checkout test took 42.5s. Nobody knew. Suites grow like that when nobody owns the list.
 
-testledger scans your test files, ranks the slow ones from your timing
-logs, finds fixed waits (`sleep`), flags duplicates and E2E cases that
-could live at a cheaper layer, and fails CI when the suite grows past a
-budget you set.
-
-Deterministic. Zero dependencies. No network. **Your code never leaves
-the machine** — it only reads files under the path you point it at, so it
-is safe on a work PC with company code.
-
-日本語の要約は下にあります。
-
-## See it fail first
+testledger counts your tests, ranks the slow ones from timing logs, finds fixed waits (`sleep`), and fails CI past a budget you set. Zero dependencies, no network. It reads only the path you give it, so company code stays on the machine.
 
 ```console
 $ testledger check examples/demo --timings examples/demo/junit.xml
@@ -26,85 +15,29 @@ FAIL E2E cases 4 exceeds budget 3
 ## Install
 
 ```bash
-pip install git+https://github.com/nomuman/testledger
-# or, without installing:
-git clone https://github.com/nomuman/testledger
-PYTHONPATH=testledger/src python3 -m testledger.cli scan .
+pip install git+https://github.com/nomuman/testledger  # Python 3.10+, nothing else
+# no install: git clone, then PYTHONPATH=src python3 -m testledger.cli scan .
 ```
-
-Requires Python 3.10+. Nothing else.
 
 ## Use
 
 ```bash
-# 1. Inventory: what tests exist, where, how many sleeps
-testledger scan .
-
-# 2. Add real timings from CI (JUnit XML / Playwright JSON / Vitest JSON / CSV)
 testledger scan . --timings junit.xml --out report.md
-
-# 3. Set a budget and gate it in CI
-testledger init .          # writes testledger.json
-testledger check . --timings junit.xml   # exit 1 when over budget
+testledger init .                       # writes testledger.json
+testledger check . --timings junit.xml  # exit 1 when over budget
 ```
 
-Detected frameworks: Maestro, Playwright, Cypress, Detox, Flutter test,
-pytest, Jest/Vitest, Go test, RSpec.
+Frameworks: Maestro, Playwright, Cypress, Detox, Flutter test, pytest, Jest/Vitest, Go test, RSpec. Timings: JUnit XML, Playwright JSON, Vitest JSON, CSV.
 
-The report (Markdown or `--format json`) gives you:
+The report ranks slow tests, counts sleeps per file, lists duplicate names, and marks E2E cases that look like pure logic (validation, formatting, calculation). That last one is a guess; a human decides what moves down to unit tests. `--format json` if you want it raw.
 
-- files / cases per framework, E2E vs unit/integration split
-- slowest tests, ranked from your timing log
-- fixed waits by file, next to condition waits — replace clock-waiting
-  with state-waiting
-- duplicate test names across frameworks
-- downgrade candidates: E2E cases whose name or shape suggests pure
-  logic (validation, formatting, calculation) that a unit test can own.
-  Heuristics only; a human decides.
+## 日本語
 
-## How to shrink the loop
+E2Eが遅いのは、棚卸しが誰の仕事でもないから。testledgerはテストを数えて、遅い順に並べて、sleepを探して、予算を超えたらCIを落とす。依存ゼロ、通信なし。社用PCでそのまま使える。
 
-1. Cut E2E to the flows that must not break (login, checkout, the core
-   loop). Move value-checking down to unit/integration.
-2. Replace every fixed wait with a condition wait.
-3. Parallelize; re-run only failures first.
-4. Keep a budget in CI so the suite cannot silently grow back. This is
-   the part agents need most: a fast verification loop means more
-   attempts, and more attempts mean better fixes.
+## Limits
 
-## 日本語要約
-
-E2Eテストが長いのは、棚卸しが誰の仕事でもないからです。testledgerは
-テストファイルを走査して、実行時間ログから遅いテストを順位付けし、
-固定待ち（sleep）・重複・「E2Eじゃなくてユニットでいい」候補を洗い出し、
-予算を超えたらCIを落とします。
-
-依存ゼロ、ネットワークなし、**コードは外部に送信されません**。社用PCでも
-そのまま使えます。Maestro / Playwright / Cypress / Flutter test / pytest /
-Jest・Vitest / Go / RSpec に対応。実行時間は JUnit XML / Playwright JSON /
-Vitest JSON / CSV を取り込めます。
-
-```bash
-pip install git+https://github.com/nomuman/testledger
-testledger scan . --timings junit.xml --out report.md
-testledger init . && testledger check . --timings junit.xml
-```
-
-## Honest limitations
-
-- Per-test durations sum to *work*, not wall-clock time, when tests run
-  in parallel. Budget the sum; watch CI wall-clock separately. A single
-  timing log is one sample — runner variance can move a borderline gate.
-- Detection is regex-based (that is the price of zero dependencies):
-  sleeps hidden behind helpers, and parameterized tests whose names are
-  generated at runtime (`parametrize`, `it.each`, `t.Run`), are
-  under-counted. Comment lines mentioning a sleep are not counted.
-- Duplicate detection is same-name only. Same scenario, different
-  wording, is a human call.
-- Case-count budgets can be gamed by merging tests. Prefer time and
-  sleep budgets; use counts as a tripwire, not a target.
-- Downgrade candidates are heuristics. A checkout-total test may be
-  exactly what E2E must keep guarding.
+Parallel runs: per-test times sum to work, not wall-clock. Budget the sum, watch CI time separately. One timing log is one sample, so a borderline gate can flip on runner noise. Detection is regex-based; sleeps hidden in helpers and runtime-generated test names (`parametrize`, `it.each`, `t.Run`) get under-counted. Duplicates are same-name only. Case-count budgets invite merging tests to cheat; time and sleep budgets are harder to game.
 
 ## License
 
