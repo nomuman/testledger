@@ -1,0 +1,5 @@
+appId: com.example.app
+name: price format validation
+---
+- launchApp
+- assertVisible: "¥1,000"

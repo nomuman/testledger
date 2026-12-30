@@ -1,0 +1,7 @@
+appId: com.example.app
+name: login flow
+---
+- launchApp
+- tapOn: "Login"
+- wait: 3000
+- assertVisible: "Home"

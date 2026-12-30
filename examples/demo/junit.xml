@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<testsuites><testsuite name="e2e">
+<testcase classname="checkout" name="checkout completes" time="42.5"/>
+<testcase classname="login" name="login flow" time="8.0"/>
+</testsuite></testsuites>
