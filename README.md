@@ -27,13 +27,13 @@ testledger init .                       # writes testledger.json
 testledger check . --timings junit.xml  # exit 1 when over budget
 ```
 
-Frameworks: Maestro, Playwright, Cypress, Detox, Flutter test, pytest, Jest/Vitest, Go test, RSpec. Timings: JUnit XML, Playwright JSON, Vitest JSON, CSV.
+E2E frameworks: Maestro, Playwright, Cypress, Detox, Appium, XCUITest, Espresso / Android instrumented tests, Patrol, Flutter `integration_test`, Selenium, WebdriverIO. Unit/integration: Flutter test, pytest, Jest/Vitest, Go test, RSpec. Timings: JUnit XML, Playwright JSON, Vitest JSON, CSV. Samples for the added E2E tools are in `examples/e2e-tools/`.
 
 The report ranks slow tests, counts sleeps per file, lists duplicate names, and marks E2E cases that look like pure logic (validation, formatting, calculation). That last one is a guess; a human decides what moves down to unit tests. `--format json` if you want it raw.
 
 ## 日本語
 
-E2Eが遅いのは、棚卸しが誰の仕事でもないから。testledgerはテストを数えて、遅い順に並べて、sleepを探して、予算を超えたらCIを落とす。依存ゼロ、通信なし。社用PCでそのまま使える。
+E2Eが遅いのは、棚卸しが誰の仕事でもないから。testledgerはテストを数えて、遅い順に並べて、sleepを探して、予算を超えたらCIを落とす。Maestro、Playwright、Cypress、Detox、Appium、XCUITest、Espresso、Patrol、Flutter integration_test、Selenium、WebdriverIOに対応。依存ゼロ、通信なし。社用PCでそのまま使える。
 
 ## Limits
 

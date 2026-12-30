@@ -10,6 +10,7 @@ from testledger.core import (
 )
 
 DEMO = Path(__file__).parent.parent / "examples" / "demo"
+E2E_TOOLS = Path(__file__).parent.parent / "examples" / "e2e-tools"
 
 
 class ScanTest(unittest.TestCase):
@@ -64,6 +65,69 @@ class ScanTest(unittest.TestCase):
         self.assertIn("Slowest tests", md)
         self.assertIn("checkout completes", md)
         json.dumps(build_report(self.inv, ranked))
+
+
+class E2EToolsTest(unittest.TestCase):
+    def setUp(self):
+        self.inv = scan(E2E_TOOLS)
+
+    def test_detects_e2e_tools(self):
+        fws = {f.framework for f in self.inv.files}
+        self.assertEqual(
+            fws,
+            {
+                "appium", "detox", "selenium", "webdriverio", "patrol",
+                "integration_test", "xcuitest", "espresso",
+            },
+        )
+        summary = self.inv.summary()
+        self.assertEqual(summary["files"], 8)
+        self.assertEqual(summary["e2e_files"], 8)
+        self.assertEqual(summary["e2e_cases"], 8)
+
+    def test_extracts_cases_and_sleeps(self):
+        names = {c.name for c in self.inv.cases}
+        self.assertTrue(
+            {
+                "test_appium_login", "opens home", "test_selenium_checkout",
+                "patrol login", "integration login", "testLogin",
+                "espressoLogin",
+            }.issubset(names)
+        )
+        kinds = [h.kind for f in self.inv.files for h in f.sleeps]
+        self.assertIn("time.sleep", kinds)
+        self.assertIn("Future.delayed", kinds)
+        self.assertIn("sleep()", kinds)
+        self.assertIn("Thread.sleep", kinds)
+
+    def test_native_unit_tests_are_not_e2e(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "MathTests.swift").write_text(
+                "import XCTest\nfinal class MathTests: XCTestCase {\n"
+                "  func testAdds() { XCTAssertEqual(1 + 1, 2) }\n}\n"
+            )
+            (root / "MathTest.kt").write_text(
+                "import org.junit.Test\nclass MathTest {\n"
+                "  @Test fun adds() {}\n}\n"
+            )
+            self.assertEqual(scan(root).files, [])
+
+    def test_detox_and_appium_win_over_generic_spec_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "login.spec.ts").write_text(
+                "describe('login', () => { it('works', async () => {\n"
+                "  await device.launchApp();\n"
+                "  await element(by.id('home')).tap();\n}); });\n"
+            )
+            (root / "mobile.spec.ts").write_text(
+                "const caps = { automationName: 'UiAutomator2' };\n"
+                "describe('mobile', () => { it('works', async () => {}); });\n"
+            )
+            fws = {f.path: f.framework for f in scan(root).files}
+            self.assertEqual(fws["login.spec.ts"], "detox")
+            self.assertEqual(fws["mobile.spec.ts"], "appium")
 
 
 class TimingFormatsTest(unittest.TestCase):

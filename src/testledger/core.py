@@ -16,12 +16,16 @@ from pathlib import Path
 SKIP_DIRS = {
     ".git", "node_modules", ".venv", "venv", "__pycache__", "build",
     "dist", ".dart_tool", "Pods", "DerivedData", ".next", "coverage",
-    "vendor", "target", ".gradle",
+    "vendor", "target", ".gradle", ".build", ".cxx", "test-results",
 }
 MAX_FILE_BYTES = 2_000_000
 
 # (framework, is_e2e) detection is by path/name first, content sniff second.
-E2E_FRAMEWORKS = {"maestro", "playwright", "cypress", "detox", "appium"}
+E2E_FRAMEWORKS = {
+    "maestro", "playwright", "cypress", "detox", "appium", "xcuitest",
+    "espresso", "android-instrumented", "patrol", "integration_test",
+    "selenium", "webdriverio",
+}
 
 SLEEP_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("waitForTimeout", re.compile(r"waitForTimeout\s*\(")),
@@ -29,24 +33,47 @@ SLEEP_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("time.sleep", re.compile(r"\btime\.sleep\s*\(")),
     ("Thread.sleep", re.compile(r"Thread\.sleep\s*\(")),
     ("sleep()", re.compile(r"(?<![\w.])sleep\s*\(\s*\d")),
-    ("Future.delayed", re.compile(r"Future\.delayed\s*\(")),
+    ("Future.delayed", re.compile(r"Future(?:<[^>]+>)?\.delayed\s*\(")),
     ("delay()", re.compile(r"(?<![\w.])delay\s*\(\s*\d")),
     ("setTimeout-await", re.compile(r"await\s+new\s+Promise[^;]*setTimeout")),
     ("maestro-wait", re.compile(r"^\s*-\s*wait\s*:", re.M)),
     ("pause()", re.compile(r"\.pause\s*\(\s*\d")),
+    ("SystemClock.sleep", re.compile(r"SystemClock\.sleep\s*\(")),
+    ("TimeUnit.sleep", re.compile(r"TimeUnit\.\w+\.sleep\s*\(")),
+    ("usleep", re.compile(r"\busleep\s*\(")),
+    ("delay(duration)", re.compile(r"(?<![\w.])delay\s*\(\s*\d+(?:\.\d+)?\s*\.\s*(?:seconds|milliseconds)\b")),
 ]
 
 GOOD_WAIT = re.compile(
     r"waitForSelector|waitForLoadState|expect\.poll|extendedWaitUntil|"
-    r"waitUntil|pumpAndSettle|toBeVisible|waitFor\("
+    r"waitUntil|pumpAndSettle|toBeVisible|waitFor\(|waitForExistence|"
+    r"XCTWaiter|waitForDisplayed|waitForExist|WebDriverWait|"
+    r"ExpectedConditions|until\(|onView\(|withId\("
 )
 
 CASE_PATTERNS: dict[str, re.Pattern[str]] = {
     "python": re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)\s*\(", re.M),
     "js": re.compile(r"""(?:^|\s)(?:test|it)(?:\.\w+)?\s*\(\s*['"`]([^'"`]+)['"`]"""),
-    "dart": re.compile(r"""(?:testWidgets|test)\s*\(\s*['"]([^'"]+)['"]"""),
+    "dart": re.compile(r"""(?:patrolTest|testWidgets|test)\s*\(\s*['"]([^'"]+)['"]"""),
     "go": re.compile(r"^func\s+(Test\w+)\s*\(", re.M),
     "ruby": re.compile(r"""^\s*(?:it|specify)\s+['"]([^'"]+)['"]""", re.M),
+    "swift": re.compile(r"^\s*func\s+(test\w*)\s*\(", re.M),
+    # JUnit/TestNG-style JVM tests: @Test (possibly with arguments or other
+    # annotations between it and the method), then a Kotlin/Java method.
+    "jvm": re.compile(
+        r"@Test\b(?:\s*\([^)]*\))?(?:\s+@\w+(?:\s*\([^)]*\))?)*\s+"
+        r"(?:(?:public|private|protected|internal|open|override|suspend|fun|void|static|final)\s+)*"
+        r"(?:fun\s+)?`?([^`\s(]+)`?\s*\("
+    ),
+    "jvm_named": re.compile(
+        r"^\s*(?:(?:public|private|protected|internal|open|override|suspend|static|final)\s+)*"
+        r"(?:fun\s+|void\s+)(test\w*)\s*\(",
+        re.M,
+    ),
+    "csharp": re.compile(
+        r"\[(?:Test|Fact|Theory|TestMethod)\](?:\s*\[[^\]]+\])*\s+"
+        r"(?:(?:public|private|protected|internal|static|async|Task|void)\s+)+(\w+)\s*\("
+    ),
 }
 
 DOWNGRADE_KEYWORDS = re.compile(
@@ -56,10 +83,16 @@ DOWNGRADE_KEYWORDS = re.compile(
 )
 INTERACTION = re.compile(
     r"goto|visit|launchApp|tapOn|click|fill|type|press|swipe|scroll|"
-    r"enterText|tap\(|drag",
+    r"enterText|tap\(|drag|typeText|perform\(|findElement|find_element|sendKeys|"
+    r"\$\([^)]*\)\.(?:tap|click)|native\.tap|device\.launchApp|element\(by\.|"
+    r"browser\.url|driver\.get",
     re.I,
 )
-ASSERTION = re.compile(r"expect\(|assert|should\(|verify|toBe|toEqual|findsOneWidget", re.I)
+ASSERTION = re.compile(
+    r"expect\(|assert|should\(|verify|toBe|toEqual|findsOneWidget|"
+    r"XCTAssert|check\(matches|waitForExistence",
+    re.I,
+)
 
 
 @dataclass
@@ -130,34 +163,140 @@ class Inventory:
 
 def detect_framework(path: Path, text: str) -> str | None:
     name = path.name
+    lower_name = name.lower()
     parts = set(path.parts)
+    lower_parts = {part.lower() for part in path.parts}
     suffix = path.suffix.lower()
-    head = text[:4000]
+    head = text[:8000]
+
     if suffix in {".yaml", ".yml"}:
         if ".maestro" in parts or "appId:" in head or "launchApp" in head:
             return "maestro"
         return None
-    if name.endswith("_test.dart"):
-        return "flutter"
+
+    if suffix == ".dart":
+        if (
+            "patrol_test" in lower_parts
+            or "package:patrol/" in head
+            or re.search(r"\bpatrolTest\s*\(", head)
+        ):
+            return "patrol"
+        if (
+            "integration_test" in lower_parts
+            or "package:integration_test/" in head
+            or "IntegrationTestWidgetsFlutterBinding" in head
+        ):
+            return "integration_test"
+        if name.endswith("_test.dart"):
+            return "flutter"
+        return None
+
+    if suffix == ".swift":
+        if (
+            "xcuiapplication" in head.lower()
+            or "xcuielement" in head.lower()
+            or any(part.endswith("uitests") for part in lower_parts)
+            or "xcuitest" in lower_parts
+        ):
+            return "xcuitest"
+        return None
+
+    if suffix in {".kt", ".kts", ".java"}:
+        has_test = bool(
+            re.search(r"@Test\b", text) or CASE_PATTERNS["jvm_named"].search(text)
+        )
+        if re.search(r"io\.appium|AppiumDriver|AndroidDriver|IOSDriver", head) and (
+            has_test or "androidtest" in lower_parts or "e2e" in lower_parts
+        ):
+            return "appium"
+        if re.search(r"org\.openqa\.selenium|WebDriver|ChromeDriver|RemoteWebDriver", head) and (
+            has_test or "e2e" in lower_parts
+        ):
+            return "selenium"
+        if re.search(
+            r"androidx\.test\.espresso|Espresso\.onView|onView\(|ActivityScenarioRule|"
+            r"ActivityTestRule",
+            head,
+        ) and (has_test or "androidtest" in lower_parts):
+            return "espresso"
+        if "androidtest" in lower_parts and (
+            has_test or "AndroidJUnit4" in head or "androidx.test" in head
+        ):
+            return "android-instrumented"
+        return None
+
+    if suffix == ".cs":
+        has_test = bool(re.search(r"\[(?:Test|Fact|Theory|TestMethod)\]", text))
+        if "OpenQA.Selenium.Appium" in head and has_test:
+            return "appium"
+        if "OpenQA.Selenium" in head and has_test:
+            return "selenium"
+        return None
+
+    if suffix == ".py":
+        test_like = bool(
+            re.match(r"test_.*\.py$|.*_test\.py$", name)
+            or lower_parts & {"e2e", "test", "tests", "integration_test"}
+            or re.search(r"^\s*(?:async\s+)?def\s+test_\w+\s*\(", head, re.M)
+        )
+        if test_like and re.search(r"^\s*(?:from|import)\s+appium\b", head, re.M):
+            return "appium"
+        if test_like and re.search(r"^\s*(?:from|import)\s+selenium\b", head, re.M):
+            return "selenium"
+        if re.match(r"test_.*\.py$|.*_test\.py$", name):
+            return "pytest"
+        return None
+
+    if suffix == ".rb":
+        test_like = name.endswith("_spec.rb") or bool(
+            lower_parts & {"e2e", "spec", "test", "tests"}
+        )
+        if test_like and re.search(r"appium_lib|Appium::", head):
+            return "appium"
+        if test_like and re.search(r"selenium-webdriver|Selenium::WebDriver", head):
+            return "selenium"
+        if name.endswith("_spec.rb"):
+            return "rspec"
+        return None
+
     if name.endswith("_test.go"):
         return "go"
-    if name.endswith("_spec.rb"):
-        return "rspec"
-    if re.match(r"test_.*\.py$|.*_test\.py$", name):
-        return "pytest"
-    if re.search(r"\.(spec|test)\.(ts|tsx|js|jsx|mjs|cjs)$", name) or ".cy." in name:
-        if "cypress" in parts or ".cy." in name or "cy." in head:
+
+    if suffix in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}:
+        test_like = bool(
+            re.search(r"\.(spec|test|e2e)\.(ts|tsx|js|jsx|mjs|cjs)$", lower_name)
+            or ".cy." in lower_name
+            or lower_parts & {"e2e", "cypress", "playwright", "detox", "tests"}
+            or re.search(r"(?:^|\s)(?:describe|test|it)(?:\.\w+)?\s*\(", head)
+        )
+        if not test_like:
+            return None
+        if "cypress" in lower_parts or ".cy." in lower_name or re.search(r"\bcy\.", head):
             return "cypress"
-        if "@playwright/test" in head or "playwright" in parts or name.endswith(".spec.ts"):
+        if "@playwright/test" in head or "playwright" in lower_parts:
             return "playwright"
-        if "detox" in head:
+        if re.search(
+            r"from\s+['\"]detox['\"]|require\(['\"]detox['\"]\)|"
+            r"device\.launchApp|element\(by\.",
+            head,
+        ) or "detox" in lower_parts:
             return "detox"
-        return "jest/vitest"
-    if "e2e" in parts and suffix in {".ts", ".js", ".tsx", ".jsx"}:
-        if "@playwright/test" in head:
+        if re.search(
+            r"appium|automationName|UiAutomator2|appium:|wdio:appium",
+            head,
+            re.I,
+        ):
+            return "appium"
+        if re.search(r"selenium-webdriver|Builder\(\)\s*\.forBrowser", head):
+            return "selenium"
+        if re.search(r"@wdio/|from\s+['\"]webdriverio['\"]|browser\.url\s*\(", head):
+            return "webdriverio"
+        if lower_name.endswith(".spec.ts") or lower_name.endswith(".spec.tsx"):
             return "playwright"
-        if "cy." in head:
-            return "cypress"
+        if re.search(r"\.(spec|test)\.(ts|tsx|js|jsx|mjs|cjs)$", lower_name):
+            return "jest/vitest"
+        return None
+
     return None
 
 
@@ -165,8 +304,29 @@ def extract_cases(framework: str, path: Path, text: str) -> list[str]:
     if framework == "maestro":
         m = re.search(r"^name:\s*(.+)$", text, re.M)
         return [m.group(1).strip() if m else path.stem]
-    if framework == "flutter":
+    if framework in {"flutter", "patrol", "integration_test"}:
         return CASE_PATTERNS["dart"].findall(text)
+    if framework == "xcuitest":
+        return CASE_PATTERNS["swift"].findall(text)
+    if framework in {"espresso", "android-instrumented"}:
+        names = CASE_PATTERNS["jvm"].findall(text)
+        names += CASE_PATTERNS["jvm_named"].findall(text)
+        return list(dict.fromkeys(names))
+    if framework in {"appium", "selenium", "webdriverio"}:
+        suffix = path.suffix.lower()
+        if suffix == ".py":
+            return CASE_PATTERNS["python"].findall(text)
+        if suffix == ".rb":
+            return CASE_PATTERNS["ruby"].findall(text)
+        if suffix in {".kt", ".kts", ".java"}:
+            names = CASE_PATTERNS["jvm"].findall(text)
+            names += CASE_PATTERNS["jvm_named"].findall(text)
+            return list(dict.fromkeys(names))
+        if suffix == ".cs":
+            return CASE_PATTERNS["csharp"].findall(text)
+        if suffix == ".swift":
+            return CASE_PATTERNS["swift"].findall(text)
+        return CASE_PATTERNS["js"].findall(text)
     if framework == "pytest":
         return CASE_PATTERNS["python"].findall(text)
     if framework == "go":
@@ -174,7 +334,6 @@ def extract_cases(framework: str, path: Path, text: str) -> list[str]:
     if framework == "rspec":
         return CASE_PATTERNS["ruby"].findall(text)
     return CASE_PATTERNS["js"].findall(text)
-
 
 def scan(root: Path) -> Inventory:
     root = root.resolve()
@@ -187,8 +346,9 @@ def scan(root: Path) -> Inventory:
             if any(part in SKIP_DIRS for part in p.parts):
                 continue
             if p.is_file() and p.suffix.lower() in {
-                ".yaml", ".yml", ".ts", ".tsx", ".js", ".jsx", ".mjs",
-                ".dart", ".py", ".go", ".rb",
+                ".yaml", ".yml", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+                ".dart", ".py", ".go", ".rb", ".swift", ".kt", ".kts",
+                ".java", ".cs",
             }:
                 candidates.append(p)
     for p in candidates:
